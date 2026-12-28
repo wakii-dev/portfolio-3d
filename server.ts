@@ -30,9 +30,7 @@ const NGROK_URL = 'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-am
 const DEFAULT_NGROK_DOMAIN = 'alright-squid-hunting.ngrok-free.dev';
 const TUNNEL_STATE_FILE = path.resolve(process.env.ORCA_TUNNEL_STATE_FILE || '/tmp/orca-tunnel.json');
 const TUNNEL_LOG_FILE = path.resolve(process.env.ORCA_TUNNEL_LOG_FILE || '/tmp/cloudflared.log');
-const PORTFOLIO_DIR = path.resolve(process.env.PORTFOLIO_DIR || '/home/appuser/projects/portfolio');
-const PORTFOLIO_PERSIST_DIR = path.join(WORKSPACE_ROOT, 'portfolio');
-const PORTFOLIO_REPO = 'https://github.com/wakii-dev/portfolio';
+const PORTFOLIO_DIR = path.resolve(process.env.PORTFOLIO_DIR || path.join(WORKSPACE_ROOT, 'portfolio'));
 const PORTFOLIO_PORT = Number(process.env.PORTFOLIO_PORT || 3001);
 const PORTFOLIO_LOG_FILE = path.resolve('/tmp/portfolio-dev.log');
 
@@ -745,32 +743,44 @@ async function ensurePortfolioRegisteredInOrca(): Promise<void> {
   if (registeringPortfolio) return;
   registeringPortfolio = true;
   try {
-    const deadline = Date.now() + 30000;
-    while (Date.now() < deadline && !fs.existsSync(PORTFOLIO_DIR)) {
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    if (!fs.existsSync(PORTFOLIO_DIR) || !fs.existsSync(ORCA_BIN)) return;
+    if (!fs.existsSync(WORKSPACE_ROOT) || !fs.existsSync(ORCA_BIN)) return;
 
     const orcaEnv: NodeJS.ProcessEnv = { ...process.env, ORCA_USER_DATA_PATH: ORCA_DATA_DIR };
     const { stdout: listOut } = await execFileAsync(ORCA_BIN, ['repo', 'list', '--json'], {
       env: orcaEnv,
       timeout: 15000,
     });
-    const listData = JSON.parse(listOut) as { result?: { repos?: Array<{ path?: string }> } };
-    const alreadyExists = listData.result?.repos?.some(
-      (r) => typeof r.path === 'string' && path.resolve(r.path) === path.resolve(PORTFOLIO_DIR)
+    const listData = JSON.parse(listOut) as { result?: { repos?: Array<{ id?: string; path?: string }> } };
+    const repos = listData.result?.repos || [];
+
+    // Hide any legacy external clone (/home/appuser/projects/portfolio) so only the single AI Studio repo remains.
+    for (const r of repos) {
+      if (typeof r.path === 'string' && path.resolve(r.path) !== path.resolve(WORKSPACE_ROOT)) {
+        try {
+          await execFileAsync(ORCA_BIN, ['repo', 'hide', '--repo', `path:${r.path}`, '--json'], {
+            env: orcaEnv,
+            timeout: 10000,
+          });
+        } catch {
+          // Ignore hide failures.
+        }
+      }
+    }
+
+    const alreadyExists = repos.some(
+      (r) => typeof r.path === 'string' && path.resolve(r.path) === path.resolve(WORKSPACE_ROOT)
     );
     if (alreadyExists) return;
 
-    const kind = fs.existsSync(path.join(PORTFOLIO_DIR, '.git')) ? 'git' : 'folder';
-    await execFileAsync(ORCA_BIN, ['repo', 'add', '--path', PORTFOLIO_DIR, '--kind', kind, '--json'], {
+    const kind = fs.existsSync(path.join(WORKSPACE_ROOT, '.git')) ? 'git' : 'folder';
+    await execFileAsync(ORCA_BIN, ['repo', 'add', '--path', WORKSPACE_ROOT, '--kind', kind, '--json'], {
       env: orcaEnv,
       timeout: 15000,
     });
-    pushLog('system', `Đã tự động thêm project portfolio (${PORTFOLIO_DIR}, kind=${kind}) vào Orca server.`);
+    pushLog('system', `Đã tự động thêm workspace chuẩn (${WORKSPACE_ROOT}, kind=${kind}) vào Orca server.`);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    pushLog('system', `Không thể tự thêm project vào Orca: ${msg}`);
+    pushLog('system', `Không thể tự thêm workspace vào Orca: ${msg}`);
   } finally {
     registeringPortfolio = false;
   }
@@ -1015,49 +1025,18 @@ async function ensurePortfolioRunning(): Promise<void> {
       }
 
       if (!fs.existsSync(path.join(PORTFOLIO_DIR, 'package.json'))) {
-        fs.mkdirSync(path.dirname(PORTFOLIO_DIR), { recursive: true });
-        pushLog('system', `Đang clone ${PORTFOLIO_REPO} về ${PORTFOLIO_DIR}...`);
-        await execFileAsync('git', ['clone', PORTFOLIO_REPO, PORTFOLIO_DIR], { timeout: 120000 });
+        throw new Error(`Không tìm thấy thư mục portfolio trong ${PORTFOLIO_DIR}`);
       }
 
-      // Auto-restore persisted 3D portfolio UI from /app/applet/portfolio after container resets
-      let needsInstall = !fs.existsSync(path.join(PORTFOLIO_DIR, 'node_modules'));
-      if (fs.existsSync(path.join(PORTFOLIO_PERSIST_DIR, 'src', 'components', 'PortfolioExperience.tsx'))) {
-        const markerPath = path.join(PORTFOLIO_DIR, 'src', 'components', 'PortfolioExperience.tsx');
-        const pkgPath = path.join(PORTFOLIO_DIR, 'package.json');
-        const hasThreeDep = fs.existsSync(pkgPath) && fs.readFileSync(pkgPath, 'utf8').includes('"three"');
-        if (!fs.existsSync(markerPath) || !hasThreeDep) {
-          pushLog('system', `Đang khôi phục giao diện 3D từ ${PORTFOLIO_PERSIST_DIR}...`);
-          fs.cpSync(PORTFOLIO_PERSIST_DIR, PORTFOLIO_DIR, { recursive: true, force: true });
-          const giPath = path.join(PORTFOLIO_DIR, '.gitignore');
-          if (fs.existsSync(giPath)) {
-            const giText = fs.readFileSync(giPath, 'utf8');
-            if (!giText.includes('.data/')) {
-              fs.writeFileSync(giPath, `${giText.trimEnd()}\n\n# local contact submissions\n.data/\n`, 'utf8');
-            }
-          }
-          needsInstall = true;
-        }
-      }
-
+      const needsInstall = !fs.existsSync(path.join(PORTFOLIO_DIR, 'node_modules'));
       if (needsInstall) {
         pushLog('system', 'Đang cài dependencies cho portfolio (bun install)...');
         await execFileAsync('bun', ['install', '--cwd', PORTFOLIO_DIR], { timeout: 180000 });
       }
 
-      if (fs.existsSync(ORCA_BIN)) {
-        try {
-          await execFileAsync(ORCA_BIN, ['repo', 'add', '--path', PORTFOLIO_DIR, '--kind', 'git', '--json'], {
-            cwd: WORKSPACE_ROOT,
-            timeout: 10000,
-            env: { ...process.env, ORCA_USER_DATA_PATH: ORCA_DATA_DIR },
-          });
-        } catch {
-          // Repo may already be registered.
-        }
-      }
+      await ensurePortfolioRegisteredInOrca();
 
-      const cmd = `npx next dev --port ${PORTFOLIO_PORT} --hostname 0.0.0.0`;
+      const cmd = `cd ${JSON.stringify(PORTFOLIO_DIR)} && npx next dev --port ${PORTFOLIO_PORT} --hostname 0.0.0.0`;
       let startedViaOrca = false;
       if (state === 'running' && fs.existsSync(ORCA_BIN)) {
         try {
@@ -1067,7 +1046,7 @@ async function ensurePortfolioRunning(): Promise<void> {
               'terminal',
               'create',
               '--worktree',
-              `path:${PORTFOLIO_DIR}`,
+              `path:${WORKSPACE_ROOT}`,
               '--title',
               'dev',
               '--command',

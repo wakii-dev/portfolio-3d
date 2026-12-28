@@ -7,3 +7,7 @@ coverage/
 .env*
 !.env.example
 .orca-data/
+.next/
+portfolio/.data/
+portfolio/next-env.d.ts
+portfolio/tsconfig.tsbuildinfo
