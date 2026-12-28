@@ -1,0 +1,6 @@
+{
+  "name": "Orca Headless",
+  "description": "Bảng điều khiển và trình quản lý máy chủ headless Orca (orcad) v1.4.324.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
